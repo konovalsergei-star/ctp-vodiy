@@ -254,7 +254,7 @@
     var map = {};
     rows.slice(1).forEach(function (a) {
       if (!a[0] || !a[9]) return;
-      var list = String(a[9]).split(/[,;\n]+/).map(function (x) { return x.trim(); }).filter(function (x) { return x.replace(/\D/g, "").length >= 9; });
+      var list = String(a[9]).split(/[,;\n]+/).map(function (x) { return x.trim(); }).filter(function (x) { return x.replace(/\D/g, "").length >= 9; }).map(function (x) { return /^\d{9}$/.test(x) ? "0" + x : x; });
       if (list.length) map[String(a[0]).trim().toLowerCase()] = list;
     });
     return map;
