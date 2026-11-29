@@ -9,6 +9,8 @@
     journal_sheet: "стр",
     delivery_id: "1ZSvBA_9CVwXVwsHMOYU3NJmDzQmuMGQVaw14T3M_BGE",
     parus_id: "",
+    kassa_id: "1RIWiGgwP8JMnBBbh-w0UHtLSLphTyKEMdwkNgrqUYiY",
+    notify_on: "1",
     debts_id: "",
     courier_sheet: " доставка для печати",
     plates_sheet: "нова пошта",
@@ -179,7 +181,7 @@
       values(id, pref("courier_sheet"), "A1:E120"),
       values(id, pref("plates_sheet"), "A1:J80"),
       values(id, pref("ship_sheet"), "A1:X600"),
-      values(id, "адреса", "A1:I600")
+      values(id, "адреса", "A1:J600")
     ]);
     var courier = parseCourier(res[0]);
     var plates = [];
@@ -196,7 +198,7 @@
       Object.keys(ix).forEach(function (k) { o[k] = ix[k] >= 0 ? (v[ix[k]] || "") : ""; });
       return o;
     });
-    var orgs = {}, addrs = {}, mapAddrs = {};
+    var orgs = {}, addrs = {}, mapAddrs = {}, phones = phonesFrom(res[3]);
     res[3].slice(1).forEach(function (a) {
       if (!a[0]) return;
       var k = String(a[0]).trim().toLowerCase();
@@ -213,7 +215,7 @@
     var parus = [], parusErr = null;
     try { parus = await loadParus(weights, ships, ix); } catch (e) { parusErr = e.message; }
     return { courier: courier, plates: plates, ships: ships, head: head, ix: ix, width: head.length,
-             orgs: orgs, addrs: addrs, mapAddrs: mapAddrs, parus: parus, parusErr: parusErr, film: courier.film };
+             orgs: orgs, addrs: addrs, mapAddrs: mapAddrs, phones: phones, parus: parus, parusErr: parusErr, film: courier.film };
   }
 
   // Лист « доставка для печати»: сверху курьерский список, ниже строка «пленка/цветопроба» —
@@ -247,6 +249,23 @@
     var m = /(\d{2}\.\d{2}\.\d{4})\s*(\d{1,2}:\d{2})?/.exec(String(v || ""));
     return m && m[1] === L.ddmmyyyy(new Date()) ? (m[2] || "✓") : "";
   }
+  // «адреса», столбец J: телефоны через запятую
+  function phonesFrom(rows) {
+    var map = {};
+    rows.slice(1).forEach(function (a) {
+      if (!a[0] || !a[9]) return;
+      var list = String(a[9]).split(/[,;\n]+/).map(function (x) { return x.trim(); }).filter(function (x) { return x.replace(/\D/g, "").length >= 9; });
+      if (list.length) map[String(a[0]).trim().toLowerCase()] = list;
+    });
+    return map;
+  }
+  function callButtons(client) {
+    var d = state.data.delivery, list = d && d.phones && d.phones[String(client).toLowerCase()];
+    if (!list || !list.length) return "";
+    return '<div class="btns">' + list.map(function (ph) {
+      return '<button class="btn sec" data-act="call" data-tel="' + esc(ph) + '">📞 ' + esc(ph) + "</button>";
+    }).join("") + "</div>";
+  }
   function mapAddrsFrom(rows) {
     var map = {};
     rows.slice(1).forEach(function (a) {
@@ -255,9 +274,9 @@
     return map;
   }
   async function loadDriver(id) {
-    var res = await Promise.all([values(id, pref("courier_sheet"), "A1:E120"), values(id, "адреса", "A1:I600")]);
+    var res = await Promise.all([values(id, pref("courier_sheet"), "A1:E120"), values(id, "адреса", "A1:J600")]);
     var cr = parseCourier(res[0]);
-    return { courier: cr, film: cr.film, mapAddrs: mapAddrsFrom(res[1]), plates: [], ships: [], parus: [], addrs: {}, orgs: {} };
+    return { courier: cr, film: cr.film, mapAddrs: mapAddrsFrom(res[1]), phones: phonesFrom(res[1]), plates: [], ships: [], parus: [], addrs: {}, orgs: {} };
   }
 
   /** Заказы «Парус» с галочкой «отправить» → посылки (как «1. Подготовить» в программе ТТН). */
@@ -316,11 +335,43 @@
   }
 
   async function loadDebts() {
-    return L.parseDebts(await values(pref("debts_id"), "долги", "A1:H600"));
+    var res = await Promise.all([
+      values(pref("debts_id"), "долги", "A1:H600"),
+      values(pref("debts_id"), "склад", "A1:G300").catch(function () { return []; })
+    ]);
+    var d = L.parseDebts(res[0]);
+    d.sklad = { updated: (res[1][0] || [])[1] || "", rows: res[1].slice(3).filter(function (r) { return r[0]; }).map(function (r) {
+      return { name: r[0], cat: r[1] || "", unit: r[2] || "", left: L.num(r[3]), fact: r[4] || "", factDate: r[5] || "", min: L.num(r[6]) };
+    }) };
+    d.byClient = {};
+    d.rows.forEach(function (r) { d.byClient[r.client.toLowerCase()] = r; });
+    return d;
   }
 
-  var LOADERS = { output: loadJournal, delivery: loadDelivery, debts: loadDebts };
-  var NEEDS = { output: ["output"], delivery: ["delivery", "output"], debts: ["debts"], np: ["delivery"] };
+  // «Касса 2027»: те же листы, что читает программа на компьютере
+  var KASSA_SHEETS = ["Касса ", "карта", "ситипицентр", "банк ФОП ВН", "банк ФОП СІ", "монобанк"];
+  async function loadKassa() {
+    var id = pref("kassa_id");
+    var url = SHEETS + id + "/values:batchGet?" + KASSA_SHEETS.map(function (n) { return "ranges=" + rng(n, "A1:J4000"); }).join("&");
+    var got = (await gapi("GET", url)).valueRanges || [];
+    var pays = [];
+    got.forEach(function (vr, k) {
+      var wallet = KASSA_SHEETS[k].trim(), last = "";
+      (vr.values || []).slice(1).forEach(function (r) {
+        var d = String(r[0] || "").trim();
+        if (/^\d{1,2}\.\d{1,2}\.\d{4}/.test(d)) last = d; else d = last;
+        var grn = L.num(r[3]), kurs = L.num(r[4]), usd = L.num(r[5]), rash = L.num(r[6]), ue = L.num(r[9]);
+        if (rash || !(grn || usd)) return;   // расходы и пустые строки — не оплаты
+        pays.push({ date: d, wallet: wallet, payer: r[1] || "", client: String(r[2] || "").trim(), grn: grn, usd: usd,
+                    kurs: kurs, ue: ue, note: r[8] || "" });
+      });
+    });
+    return { pays: pays };
+  }
+
+  var LOADERS = { output: loadJournal, delivery: loadDelivery, debts: loadDebts, kassa: loadKassa };
+  var NEEDS = DRIVER ? { delivery: ["delivery", "output"] } :
+    { output: ["output", "debts"], delivery: ["delivery", "output", "debts"], debts: ["debts", "kassa", "delivery"], np: ["delivery"] };
 
   async function load(what, force) {
     if (state.loading[what]) return state.loading[what];
@@ -352,11 +403,19 @@
   function loadingBox(what) { return state.loading[what] && !state.data[what] ? '<div class="empty"><span class="spin"></span> Загружаю…</div>' : ""; }
   function setTitle(t, sub) { document.getElementById("title").textContent = t; document.getElementById("subtitle").textContent = sub || ""; }
 
+  /** Красная плашка «не платит» с суммой долга (только в приложении Сергия). */
+  function debtBadge(client) {
+    if (DRIVER) return "";
+    var d = state.data.debts, r = d && d.byClient && d.byClient[String(client).toLowerCase()];
+    if (!r || !/не платит/i.test(r.status) || r.total <= 0.5) return "";
+    return '<span class="pill p-red">не платит ' + money(r.total) + " ₴</span> ";
+  }
   function clientGroups(list, cls) {
     return L.groupByClient(list).map(function (g) {
       var f = Object.keys(g.formats).map(function (k) { return k + " — " + g.formats[k]; }).join(", ");
       return '<details class="card bar ' + cls + '"><summary><div class="row"><span class="big">' + esc(g.client) +
-        '</span><span class="num">' + g.plates + ' пл.</span></div><div class="muted">' + esc(f) + "</div></summary>" +
+        '</span><span class="num">' + g.plates + ' пл.</span></div>' + (debtBadge(g.client) ? "<div>" + debtBadge(g.client) + "</div>" : "") +
+        '<div class="muted">' + esc(f) + "</div></summary>" +
         '<div class="jobs">' + g.rows.map(function (r) {
           return '<div class="job">' + esc(r.name) + (r.operator ? " · " + esc(r.operator) : "") + (r.note ? " · " + esc(r.note) : "") + "</div>";
         }).join("") + "</div></details>";
@@ -460,11 +519,13 @@
           '</span><span class="pill p-green">доставлено ' + esc(c.done) + "</span></div>" +
           '<div class="btns"><button class="btn sec" data-act="undeliver" data-row="' + c.row + '">Отменить отметку</button></div></div>';
       }
-      return '<div class="card"><div class="row"><span class="big">' + esc(c.client) + "</span><span>" + (c.film ? '<span class="pill p-yellow">🎞 плёнка</span> ' : "") + outPills(c.client) + "</span></div>" +
+      return '<div class="card' + (debtBadge(c.client) ? " bar red" : "") + '"><div class="row"><span class="big">' + esc(c.client) + "</span><span>" + (c.film ? '<span class="pill p-yellow">🎞 плёнка</span> ' : "") + outPills(c.client) + "</span></div>" +
+        (debtBadge(c.client) ? "<div>" + debtBadge(c.client) + '<span class="small" style="color:var(--red)">везти после оплаты?</span></div>' : "") +
         (c.addr ? "<div>🔑 " + esc(c.addr) + "</div>" : "") +
         (c.time ? '<div class="muted">🕑 ' + esc(c.time) + "</div>" : "") +
         (m ? '<div class="btns"><button class="btn sec" data-act="map" data-addr="' + esc(m) + '">🗺 ' + (isLink(m) ? "Открыть в Картах" : esc(m)) + "</button></div>"
            : '<div class="muted small">нет адреса для карты — впишите в «доставка» → «адреса», столбец I</div>') +
+        callButtons(c.client) +
         '<div class="btns"><button class="btn ok" data-act="deliver" data-row="' + c.row + '" data-client="' + esc(c.client) + '">✓ Доставлено</button></div></div>';
     }).join("") : '<div class="empty">Список доставки пуст</div>';
     if (DRIVER) return h;
@@ -477,7 +538,68 @@
     return h;
   }
 
-  var debtFilter = { q: "", mode: "debt" };
+  var debtFilter = { q: "", mode: "debt" }, moneyTab = "debts";
+  function moneyTabs() {
+    return '<div class="tabs2">' + [["debts", "Долги"], ["pays", "Оплаты"], ["sklad", "Склад"]].map(function (m) {
+      return '<button data-moneytab="' + m[0] + '" class="' + (moneyTab === m[0] ? "on" : "") + '">' + m[1] + "</button>";
+    }).join("") + "</div>";
+  }
+  function renderMoney() {
+    if (moneyTab === "pays") return moneyTabs() + renderPays();
+    if (moneyTab === "sklad") return moneyTabs() + renderSklad();
+    return moneyTabs() + renderDebts();
+  }
+  function renderPays() {
+    setTitle("Оплаты", "из «Касса 2027»" + (state.loading.kassa ? " · обновляю…" : ""));
+    var h = errBox("kassa") + loadingBox("kassa");
+    var k = state.data.kassa;
+    if (!k) return h;
+    var days = [], seen = {};
+    k.pays.slice().reverse().forEach(function (p) { if (p.date && !seen[p.date]) { seen[p.date] = 1; days.push(p.date); } });
+    days.sort(function (a, b) { return (L.parseDate(b) || 0) - (L.parseDate(a) || 0); });
+    days.slice(0, 3).forEach(function (day, n) {
+      var list = k.pays.filter(function (p) { return p.date === day; });
+      var grn = list.reduce(function (s, p) { return s + (p.kurs ? 0 : p.grn); }, 0);
+      var usd = list.reduce(function (s, p) { return s + p.usd + (p.kurs ? (p.ue || (p.grn / p.kurs)) : 0); }, 0);
+      var byW = {};
+      list.forEach(function (p) { byW[p.wallet] = (byW[p.wallet] || 0) + p.grn + (p.usd ? 0 : 0); });
+      h += '<div class="sect"><span>' + (day === L.ddmmyyyy(new Date()) ? "Сегодня " : "") + esc(day) + "</span><span>" +
+        money(grn) + " ₴" + (usd > 0.005 ? " + $" + (Math.round(usd * 100) / 100) : "") + "</span></div>";
+      h += '<div class="muted small" style="margin:0 4px 8px">' + Object.keys(byW).map(function (w) { return esc(w) + ": " + money(byW[w]) + " ₴"; }).join(" · ") + "</div>";
+      h += list.map(function (p) {
+        var amt = p.grn ? money(p.grn) + " ₴" : "";
+        if (p.usd) amt += (amt ? " + " : "") + "$" + p.usd;
+        if (p.kurs) amt += " (курс " + p.kurs + " → $" + (Math.round((p.ue || p.grn / p.kurs) * 100) / 100) + ")";
+        return '<div class="card"><div class="row"><span class="big">' + esc(p.client || p.payer || "—") + '</span><span class="num">' + esc(amt) + "</span></div>" +
+          '<div class="muted small">' + esc([p.wallet, p.payer && p.client ? p.payer : "", p.note].filter(Boolean).join(" · ")) + "</div></div>";
+      }).join("");
+    });
+    if (!days.length) h += '<div class="empty">Оплат нет</div>';
+    return h;
+  }
+  function renderSklad() {
+    var d = state.data.debts;
+    setTitle("Склад", d && d.sklad && d.sklad.updated ? "обновлено " + d.sklad.updated : "");
+    var h = errBox("debts") + loadingBox("debts");
+    if (!d) return h;
+    var rows = d.sklad.rows;
+    if (!rows.length) return h + '<div class="empty">Нет данных — выгрузка склада появится после сохранения «сводного» на компьютере</div>';
+    var low = rows.filter(function (r) { return r.left < 0 || (r.min && r.left < r.min); });
+    if (low.length) h += '<div class="msg err">ЗАКАЗАТЬ / проверить: ' + low.map(function (r) { return esc(r.name) + " (" + money(r.left) + ")"; }).join(", ") + "</div>";
+    var cats = [];
+    rows.forEach(function (r) { if (cats.indexOf(r.cat) < 0) cats.push(r.cat); });
+    cats.forEach(function (c) {
+      h += '<div class="sect"><span>' + esc(c || "прочее") + "</span><span></span></div>";
+      h += rows.filter(function (r) { return r.cat === c; }).map(function (r) {
+        var bad = r.left < 0 || (r.min && r.left < r.min);
+        return '<div class="card bar ' + (bad ? "red" : "green") + '"><div class="row"><span class="big">' + esc(r.name) + '</span><span class="num"' +
+          (bad ? ' style="color:var(--red)"' : "") + ">" + money(r.left) + " " + esc(r.unit) + "</span></div>" +
+          ((r.min || r.fact) ? '<div class="muted small">' + [r.min ? "мин. " + money(r.min) : "", r.fact ? "факт " + r.fact + (r.factDate ? " на " + r.factDate : "") : ""].filter(Boolean).map(esc).join(" · ") + "</div>" : "") +
+          (r.left < 0 ? '<div class="small" style="color:var(--red)">минус — проверьте остаток на начало года или пересчёт</div>' : "") + "</div>";
+      }).join("");
+    });
+    return h;
+  }
   function renderDebts() {
     var d = state.data.debts;
     setTitle("Долги клиентов", d && d.updated ? "обновлено " + d.updated : (state.loading.debts ? "загружаю…" : ""));
@@ -507,7 +629,7 @@
         money(r.total) + " ₴</span></div>" +
         '<div class="row muted"><span>' + esc(parts.join(" + ")) + (r.days ? " · " + esc(r.days) + " дн. без оплаты" : "") + "</span>" +
         (r.status ? '<span class="pill ' + (badr ? "p-red" : r.total < 0 ? "p-blue" : "p-green") + '">' + esc(r.status) + "</span>" : "") + "</div>" +
-        '<div class="muted small">оплата: ' + esc(r.lastPay || "—") + " · вывод: " + esc(r.lastOut || "—") + "</div></div>";
+        '<div class="muted small">оплата: ' + esc(r.lastPay || "—") + " · вывод: " + esc(r.lastOut || "—") + "</div>" + callButtons(r.client) + "</div>";
     }).join("") || '<div class="empty">Нет</div>';
     if (d.source) h += '<div class="muted small" style="text-align:center">' + esc(d.source) + "</div>";
     return h;
@@ -570,14 +692,56 @@
     }).join("") : '<div class="empty">Нет</div>';
 
     var done = d.ships.filter(function (s) { return s.ttn.trim(); }).slice(-15).reverse();
+    loadTracking(done);
     h += '<div class="sect"><span>Последние ТТН</span><span></span></div>';
     h += done.map(function (s) {
-      return '<div class="card"><div class="row"><span class="big">' + esc(s.name) + '</span><span class="muted">' + esc(s.date) + "</span></div>" +
+      var t = track[s.ttn.replace(/^'/, "")];
+      return '<div class="card' + (t && t.warn ? " bar red" : "") + '"><div class="row"><span class="big">' + esc(s.name) + '</span><span class="muted">' + esc(s.date) + "</span></div>" +
+        (t ? '<div><span class="pill ' + t.cls + '">' + esc(t.text) + "</span>" + (t.warn ? ' <span class="small" style="color:var(--red)">' + esc(t.warn) + "</span>" : "") + "</div>" : "") +
         '<div class="row"><span class="num">' + esc(s.ttn.replace(/^'/, "")) + '</span><span class="muted">' + esc(s.city) + "</span></div>" +
         (s.note ? '<div class="muted small">' + esc(s.note) + "</div>" : "") +
         '<div class="btns"><button class="btn sec" data-act="label" data-ttn="' + esc(s.ttn.replace(/^'/, "")) + '" data-name="' + esc(s.name) + '">Наклейка PDF</button></div></div>';
     }).join("") || '<div class="empty">Пока нет</div>';
     return h;
+  }
+
+  // ───────── Статус посылок Новой Почты ─────────
+  var track = {}, trackAt = 0, trackBusy = false;
+  function trackInfo(x) {
+    var code = parseInt(x.StatusCode, 10), text = x.Status || "", cls = "p-blue", warn = "";
+    if ([9, 10, 11].indexOf(code) >= 0) { cls = "p-green"; text = "получена"; }
+    else if ([7, 8].indexOf(code) >= 0) {
+      cls = "p-yellow"; text = "в отделении";
+      var arr = String(x.ActualDeliveryDate || x.RecipientDateTime || "").slice(0, 10);
+      var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(arr);
+      if (m) {
+        var days = Math.floor((Date.now() - new Date(+m[1], +m[2] - 1, +m[3])) / 86400000);
+        text += " " + days + " дн.";
+        if (days >= 3) warn = "лежит " + days + " дн. — позвоните получателю";
+      }
+      if (x.DatePayedKeeping) warn = (warn ? warn + "; " : "") + "платное хранение с " + String(x.DatePayedKeeping).slice(0, 10);
+    }
+    else if ([102, 103, 108, 105].indexOf(code) >= 0) { cls = "p-red"; text = "отказ / возврат"; warn = x.Status || ""; }
+    else if ([2, 3].indexOf(code) >= 0) { cls = "p-red"; }
+    else if (code === 1) { text = "создана, не отправлена"; }
+    else { text = "в пути"; }
+    return { text: text, cls: cls, warn: warn, code: code };
+  }
+  async function loadTracking(list) {
+    if (trackBusy || !pref("np_key") || Date.now() - trackAt < 120000) return;
+    trackBusy = true;
+    try {
+      var docs = list.map(function (s) {
+        var o = { DocumentNumber: s.ttn.replace(/^'/, "") };
+        if (s.phone) o.Phone = String(s.phone).replace(/\D/g, "");
+        return o;
+      });
+      if (!docs.length) return;
+      var res = await getNP().call("TrackingDocument", "getStatusDocuments", { Documents: docs });
+      res.forEach(function (x) { track[x.Number] = trackInfo(x); });
+      trackAt = Date.now();
+      if (state.tab === "np") render();
+    } catch (e) { /* статус не обязателен */ } finally { trackBusy = false; }
   }
 
   // форма посылки
@@ -875,6 +1039,14 @@
         '<div class="code">' + esc(deviceFlow.user_code) + '</div><span class="spin"></span> жду подтверждения…</div>' : "") +
       '<div class="btns"><button class="btn sec" data-act="drivelogin">' + (drive ? "Войти заново" : "Войти в Google Диск") + "</button>" +
       (drive ? '<button class="btn sec" data-act="drivelogout">Отключить</button>' : "") + "</div></div>";
+    if (N && N.setNotify) {
+      var on = pref("notify_on") !== "0";
+      h += '<div class="card"><div class="big">Уведомления</div>' +
+        '<div class="muted">' + (on ? "✓ включены — проверка раз в 15 минут, даже когда приложение закрыто" : "выключены") + "</div>" +
+        '<div class="muted small">водитель отметил «доставлено» · посылка НП в отделении или возврат · новая работа от «НЕ ПЛАТИТ»</div>' +
+        '<div class="btns"><button class="btn sec" data-act="notifytoggle">' + (on ? "Выключить" : "Включить") + "</button>" +
+        (on ? '<button class="btn sec" data-act="notifynow">Проверить сейчас</button>' : "") + "</div></div>";
+    }
     h += '<button class="btn wide" data-act="test">Проверить доступ</button>';
     return h;
   }
@@ -951,7 +1123,7 @@
   }
 
   // ───────── Общая отрисовка и события ─────────
-  var RENDER = { output: renderOutput, delivery: renderDelivery, debts: renderDebts, np: renderNP, settings: renderSettings };
+  var RENDER = { output: renderOutput, delivery: renderDelivery, debts: renderMoney, np: renderNP, settings: renderSettings };
   function render() {
     var y = window.scrollY;
     $main.innerHTML = RENDER[state.tab]();
@@ -993,9 +1165,10 @@
   });
 
   document.addEventListener("click", async function (e) {
-    var b = e.target.closest("[data-act],[data-debtmode]");
+    var b = e.target.closest("[data-act],[data-debtmode],[data-moneytab]");
     if (!b) return;
     if (b.hasAttribute("data-debtmode")) { debtFilter.mode = b.getAttribute("data-debtmode"); return render(); }
+    if (b.hasAttribute("data-moneytab")) { moneyTab = b.getAttribute("data-moneytab"); window.scrollTo(0, 0); return render(); }
     var act = b.getAttribute("data-act");
     try {
       if (act === "newship") openForm({});
@@ -1067,6 +1240,7 @@
         N.openUrl("https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=" + encodeURIComponent(dest) +
           (stops.length ? "&waypoints=" + encodeURIComponent(stops.join("|")) : ""));
       }
+      else if (act === "call") N.openUrl("tel:" + b.getAttribute("data-tel").replace(/[^\d+]/g, ""));
       else if (act === "openpdf") N.openUri(b.getAttribute("data-uri"));
       else if (act === "sharepdf") N.shareUri(b.getAttribute("data-uri"));
       else if (act === "pick") {
@@ -1078,9 +1252,18 @@
         var got = importSettings(j, r.text);
         if (!got.length) throw new Error("В файле нет ни ключа Google, ни ключа Новой Почты");
         setMsg = { cls: "ok", html: "Загружено: " + esc(got.join(", ")) + "." };
+        syncNotify();
         state.loadedAt = {};
         render();
       } else if (act === "drivelogin") await driveLogin();
+      else if (act === "notifytoggle") { setPref("notify_on", pref("notify_on") === "0" ? "1" : "0"); syncNotify(); render(); }
+      else if (act === "notifynow") {
+        syncNotify();
+        b.disabled = true; b.innerHTML = '<span class="spin"></span>';
+        var nr = await nat("checkNow");
+        setMsg = nr.error ? { cls: "err", html: "Проверка: " + esc(nr.error) } : { cls: "ok", html: nr.posted ? "Новых событий: " + nr.posted : "Новых событий нет (первая проверка только запоминает текущее состояние)." };
+        render();
+      }
       else if (act === "drivelogout") { setPref("drive_refresh", ""); setPref("drive_folder_id", ""); tokens.drive = null; render(); }
       else if (act === "test") await testAccess();
     } catch (err) {
@@ -1097,7 +1280,19 @@
   };
   window.onResumeApp = function () { if (pollWake) setTimeout(pollWake, 1500); setTimeout(function () { refreshTab(false); }, 1000); };
 
+  /** Передать фоновой проверке, какие таблицы смотреть, и включить её. */
+  function syncNotify() {
+    if (DRIVER || !N || !N.setNotify) return;
+    var j = journalId(new Date()) || {};
+    setPref("notify_cfg", JSON.stringify({
+      delivery_id: pref("delivery_id"), courier_sheet: pref("courier_sheet"), ship_sheet: pref("ship_sheet"),
+      debts_id: pref("debts_id"), journal_id: j.id || "", journal_sheet: pref("journal_sheet")
+    }));
+    N.setNotify(pref("notify_on") !== "0" && !!pref("sa_json"));
+  }
+
   // старт
+  syncNotify();
   if (DRIVER) {
     document.querySelectorAll("nav button").forEach(function (b) {
       var t = b.getAttribute("data-tab");
