@@ -155,13 +155,16 @@
     // где кончается журнал: по столбцу C (короткие номера), начиная с прошлого известного конца
     var key = "last_row_" + j.id;
     var known = parseInt(pref(key) || "0", 10);
-    var from = known > 400 ? known - 300 : 1;
+    var from = known > 700 ? known - 600 : 1;
     var col = await values(j.id, sheet, "D" + from + ":D");
     var last = from + col.length - 1;
     while (last > from && !(col[last - from] && String(col[last - from][0] || "").trim())) last--;
     if (col.length === 0 && from > 1) { setPref(key, "0"); return loadJournal(); }
     setPref(key, String(last));
-    var start = Math.max(2, last - 260);
+    // начало — предпоследняя полоса дня («НАЗВАНИЕ РАБОТЫ»), чтобы целиком взять вчерашний и сегодняшний блоки
+    var seps = [];
+    col.forEach(function (c, k) { if (/^название работы$/i.test(String(c[0] || "").trim())) seps.push(from + k); });
+    var start = seps.length >= 2 ? seps[seps.length - 2] : Math.max(2, last - 400);
     var g = await gapi("GET", SHEETS + j.id + "?ranges=" + rng(sheet, "A" + start + ":P" + (last + 5)) +
       "&fields=" + encodeURIComponent("sheets.data(startRow,rowData.values(formattedValue,effectiveFormat.backgroundColor))"));
     var d = g.sheets && g.sheets[0] && g.sheets[0].data && g.sheets[0].data[0] || {};
@@ -384,16 +387,23 @@
     var h = errBox("output") + loadingBox("output");
     if (!d) return h;
     var s = d.summary;
+    var curDone = s.cur.done, prev = s.prev;
+    var dd = function (x) { return String(x || "").slice(0, 5); };
     h += '<div class="stats">' +
       '<div class="stat"><div class="v" style="color:var(--green)">' + sumPlates(s.now) + '</div><div class="k">выводится</div></div>' +
-      '<div class="stat"><div class="v" style="color:var(--yellow)">' + sumPlates(s.queue) + '</div><div class="k">в очереди</div></div>' +
-      '<div class="stat"><div class="v" style="color:var(--blue)">' + sumPlates(s.done) + '</div><div class="k">выведено ' + esc(fmtDay(s.day).slice(0, 5)) + "</div></div></div>";
+      '<div class="stat"><div class="v" style="color:var(--blue)">' + sumPlates(curDone) + '</div><div class="k">выведено ' + esc(dd(s.cur.date)) + "</div></div>" +
+      (prev ? '<div class="stat"><div class="v" style="color:var(--muted)">' + sumPlates(prev.done) + '</div><div class="k">выведено ' + esc(dd(prev.date)) + "</div></div>" : "") +
+      "</div>";
     h += '<div class="sect"><span>Сейчас выводится</span><span>' + s.now.length + " работ</span></div>";
     h += s.now.length ? clientGroups(s.now, "green") : '<div class="empty">Зелёных строк нет</div>';
-    h += '<div class="sect"><span>В очереди</span><span>' + s.queue.length + " работ</span></div>";
-    h += s.queue.length ? clientGroups(s.queue, "yellow") : '<div class="empty">Очередь пуста</div>';
-    h += '<div class="sect"><span>Выведено ' + esc(fmtDay(s.day)) + "</span><span>" + s.done.length + " работ</span></div>";
-    h += s.done.length ? clientGroups(s.done, "blue") : '<div class="empty">Пока ничего</div>';
+    h += '<div class="sect"><span>Выведено ' + esc(s.cur.date) + "</span><span>" + curDone.length + " работ</span></div>";
+    h += curDone.length ? clientGroups(curDone, "blue") : '<div class="empty">В этом дне пока ничего</div>';
+    if (prev) {
+      h += '<div class="sect"><span>Выведено ' + esc(prev.date) + "</span><span>" + prev.done.length + " работ · " + sumPlates(prev.done) + " пл.</span></div>";
+      h += prev.done.length ? clientGroups(prev.done, "blue") : '<div class="empty">—</div>';
+    }
+    h += '<div class="sect"><span>Ждут подтверждения заказчика</span><span>' + s.wait.length + " работ · " + sumPlates(s.wait) + " пл.</span></div>";
+    h += s.wait.length ? clientGroups(s.wait, "yellow") : '<div class="empty">Нет</div>';
     return h;
   }
 
@@ -410,7 +420,7 @@
     var p = [];
     if (o.done) p.push('<span class="pill p-blue">готово ' + o.done + "</span>");
     if (o.now) p.push('<span class="pill p-green">выводится ' + o.now + "</span>");
-    if (o.queue) p.push('<span class="pill p-yellow">очередь ' + o.queue + "</span>");
+    if (o.queue) p.push('<span class="pill p-yellow">ждёт подтв. ' + o.queue + "</span>");
     return p.join(" ");
   }
 

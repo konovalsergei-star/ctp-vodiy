@@ -31,6 +31,8 @@
     (rowData || []).forEach(function (r, k) {
       var name = cell(r, 3).trim();
       if (!name) return;
+      // полоса нового дня: строка-заголовок «НАЗВАНИЕ РАБОТЫ» с датой дня в столбце B
+      if (/^название работы$/i.test(name)) { out.push({ row: startRow + k, sep: true, date: cell(r, 1).trim() }); return; }
       // цвет берём по названию работы (D), если там белый — по статусу (A)
       var cls = colorClass(cellBg(r, 3));
       if (cls === "none") cls = colorClass(cellBg(r, 0));
@@ -73,8 +75,29 @@
       .sort(function (a, b) { return b.plates - a.plates; });
   }
 
-  /** Что показать на экране «Вывод». today — Date. */
+  /** Блоки дней по полосам. Возвращает {now, wait, cur:{date, done}, prev:{date, done}}. */
   function outputSummary(rows, today) {
+    var blocks = [{ date: "", rows: [] }];
+    rows.forEach(function (r) {
+      if (r.sep) blocks.push({ date: r.date, rows: [] });
+      else blocks[blocks.length - 1].rows.push(r);
+    });
+    var cur = blocks[blocks.length - 1], prev = blocks.length > 1 ? blocks[blocks.length - 2] : null;
+    var jobs = rows.filter(function (r) { return !r.sep; });
+    var blue = function (b) { return b ? b.rows.filter(function (r) { return r.cls === "blue"; }) : []; };
+    return {
+      now: jobs.filter(function (r) { return r.cls === "green"; }),
+      wait: cur.rows.filter(function (r) { return r.cls === "yellow"; }),
+      cur: { date: cur.date, done: blue(cur) },
+      prev: prev ? { date: prev.date, done: blue(prev) } : null,
+      // совместимость: «готово» для доставки — сегодняшний блок, а если в нём пусто — прошлый день
+      queue: cur.rows.filter(function (r) { return r.cls === "yellow"; }),
+      done: blue(cur).length ? blue(cur) : blue(prev),
+      day: parseDate(blue(cur).length ? cur.date : (prev ? prev.date : cur.date))
+    };
+  }
+
+  function outputSummaryByDate(rows, today) {
     // день «выведено» — последний день, где есть синие строки (но не позже сегодня)
     var lim = today ? new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime() : Infinity;
     var dates = rows.filter(function (r) { return r.cls === "blue"; })
