@@ -391,20 +391,32 @@
     var dd = function (x) { return String(x || "").slice(0, 5); };
     h += '<div class="stats">' +
       '<div class="stat"><div class="v" style="color:var(--green)">' + sumPlates(s.now) + '</div><div class="k">выводится</div></div>' +
-      '<div class="stat"><div class="v" style="color:var(--blue)">' + sumPlates(curDone) + '</div><div class="k">выведено ' + esc(dd(s.cur.date)) + "</div></div>" +
-      (prev ? '<div class="stat"><div class="v" style="color:var(--muted)">' + sumPlates(prev.done) + '</div><div class="k">выведено ' + esc(dd(prev.date)) + "</div></div>" : "") +
+      '<div class="stat"><div class="v" style="color:var(--blue)">' + sumPlates(curDone) + '</div><div class="k">выведено ' + esc(dd(s.cur.date)) + proofNote(s.cur.proofs) + "</div></div>" +
+      (prev ? '<div class="stat"><div class="v" style="color:var(--muted)">' + sumPlates(prev.done) + '</div><div class="k">выведено ' + esc(dd(prev.date)) + proofNote(prev.proofs) + "</div></div>" : "") +
       "</div>";
     h += '<div class="sect"><span>Сейчас выводится</span><span>' + s.now.length + " работ</span></div>";
     h += s.now.length ? clientGroups(s.now, "green") : '<div class="empty">Зелёных строк нет</div>';
-    h += '<div class="sect"><span>Выведено ' + esc(s.cur.date) + "</span><span>" + curDone.length + " работ</span></div>";
+    h += '<div class="sect"><span>Выведено ' + esc(s.cur.date) + "</span><span>" + curDone.length + " работ · " + sumPlates(curDone) + " пл.</span></div>";
+    h += proofList(s.cur.proofs);
     h += curDone.length ? clientGroups(curDone, "blue") : '<div class="empty">В этом дне пока ничего</div>';
     if (prev) {
       h += '<div class="sect"><span>Выведено ' + esc(prev.date) + "</span><span>" + prev.done.length + " работ · " + sumPlates(prev.done) + " пл.</span></div>";
+      h += proofList(prev.proofs);
       h += prev.done.length ? clientGroups(prev.done, "blue") : '<div class="empty">—</div>';
     }
     h += '<div class="sect"><span>Ждут подтверждения заказчика</span><span>' + s.wait.length + " работ · " + sumPlates(s.wait) + " пл.</span></div>";
     h += s.wait.length ? clientGroups(s.wait, "yellow") : '<div class="empty">Нет</div>';
     return h;
+  }
+
+  function proofNote(list) {
+    var n = sumPlates(list || []);
+    return n ? '<br><span style="color:var(--yellow)">+ цветопр./плёнка ' + n + "</span>" : "";
+  }
+  function proofList(list) {
+    if (!list || !list.length) return "";
+    return '<div class="card bar yellow"><div class="row"><span class="big">🎞 Цветопроба / плёнка</span><span class="num">' + sumPlates(list) + " шт.</span></div>" +
+      '<div class="jobs">' + list.map(function (r) { return '<div class="job">' + esc(r.name) + "</div>"; }).join("") + "</div></div>";
   }
 
   function outputFor(client) {

@@ -49,6 +49,8 @@
         prepress: cell(r, 12).trim(),
         operator: cell(r, 14).trim(),
         fact: num(cell(r, 15)),
+        // цветопроба (CV-…) и плёнка (P-…, plenka) — не пластины, считаются отдельно
+        proof: /^(CV|P)-\d|cvetoprob|plenk/i.test(name),
         cls: cls
       });
     });
@@ -82,14 +84,18 @@
       if (r.sep) blocks.push({ date: r.date, rows: [] });
       else blocks[blocks.length - 1].rows.push(r);
     });
+    blocks.forEach(function (b) {
+      b.proofs = b.rows.filter(function (r) { return r.proof && r.cls !== "yellow" && r.cls !== "green"; });
+      b.rows = b.rows.filter(function (r) { return !r.proof; });
+    });
     var cur = blocks[blocks.length - 1], prev = blocks.length > 1 ? blocks[blocks.length - 2] : null;
-    var jobs = rows.filter(function (r) { return !r.sep; });
+    var jobs = rows.filter(function (r) { return !r.sep && !r.proof; });
     var blue = function (b) { return b ? b.rows.filter(function (r) { return r.cls === "blue"; }) : []; };
     return {
       now: jobs.filter(function (r) { return r.cls === "green"; }),
       wait: cur.rows.filter(function (r) { return r.cls === "yellow"; }),
-      cur: { date: cur.date, done: blue(cur) },
-      prev: prev ? { date: prev.date, done: blue(prev) } : null,
+      cur: { date: cur.date, done: blue(cur), proofs: cur.proofs },
+      prev: prev ? { date: prev.date, done: blue(prev), proofs: prev.proofs } : null,
       // совместимость: «готово» для доставки — сегодняшний блок, а если в нём пусто — прошлый день
       queue: cur.rows.filter(function (r) { return r.cls === "yellow"; }),
       done: blue(cur).length ? blue(cur) : blue(prev),
