@@ -230,6 +230,8 @@
         if (b && !/пл[её]нк|цветопроб/i.test(b)) film.push({ row: i + 1, client: b, note: [r[2], r[3]].filter(Boolean).join(" · ") });
         return;
       }
+      // строка с датой (30/11/2026) — дальше под ней идёт только плёнка/цветопроба
+      if (/^\d{1,2}[\/.]\d{1,2}[\/.]\d{2,4}$/.test(a) && !b) { inFilm = true; return; }
       if (inFilm) {
         var name = b || (/^\d+$|^\d{1,2}[\/.]\d/.test(a) ? "" : a);
         if (name) film.push({ row: i + 1, client: name, note: [r[2], r[3]].filter(Boolean).join(" · ") });
